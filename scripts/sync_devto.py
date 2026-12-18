@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
-"""Mirror published DEV.to articles as Markdown files in this repository."""
+"""Mirror published DEV.to articles as Markdown files in this repository.
 
+The public DEV.to API is rate-limited. This script spaces requests, honours
+Retry-After, retries HTTP 429 responses, and only fetches article details when
+an article is new or its updated_at timestamp has changed.
+"""
 from __future__ import annotations
 
 import json
@@ -12,21 +16,64 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 USERNAME = os.environ.get("DEVTO_USERNAME", "blessador")
 OUTPUT_DIR = Path("articles")
+STATE_FILE = Path(".devto-sync-state.json")
 API_ROOT = "https://dev.to/api"
-USER_AGENT = "cloud-engineering-knowledge-base-devto-sync/1.0"
+USER_AGENT = "cloud-engineering-knowledge-base-devto-sync/1.1"
+MIN_REQUEST_INTERVAL = 6.5
+MAX_RETRIES = 6
+_last_request_at = 0.0
 
 
 def api_get(url: str):
-    request = urllib.request.Request(
-        url,
-        headers={"User-Agent": USER_AGENT, "Accept": "application/vnd.forem.api-v1+json"},
-    )
-    with urllib.request.urlopen(request, timeout=30) as response:
-        return json.loads(response.read().decode("utf-8"))
+    global _last_request_at
+
+    for attempt in range(MAX_RETRIES):
+        wait = MIN_REQUEST_INTERVAL - (time.monotonic() - _last_request_at)
+        if wait > 0:
+            time.sleep(wait)
+
+        request = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": USER_AGENT,
+                "Accept": "application/vnd.forem.api-v1+json",
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=45) as response:
+                _last_request_at = time.monotonic()
+                return json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            _last_request_at = time.monotonic()
+            if exc.code != 429 or attempt == MAX_RETRIES - 1:
+                raise
+
+            retry_after = exc.headers.get("Retry-After")
+            delay = None
+            if retry_after:
+                try:
+                    delay = float(retry_after)
+                except ValueError:
+                    try:
+                        retry_date = parsedate_to_datetime(retry_after)
+                        delay = (retry_date - datetime.now(timezone.utc)).total_seconds()
+                    except (TypeError, ValueError, OverflowError):
+                        delay = None
+
+            if delay is None or delay <= 0:
+                delay = min(60 * (2 ** attempt), 300)
+            delay = min(max(delay, 15), 600)
+            print(
+                f"DEV.to rate limit (HTTP 429). Waiting {int(delay)} seconds "
+                f"before retry {attempt + 2}/{MAX_RETRIES}...",
+                flush=True,
+            )
+            time.sleep(delay)
 
 
 def fetch_articles():
@@ -43,13 +90,11 @@ def fetch_articles():
         if len(batch) < 100:
             break
         page += 1
-        time.sleep(0.2)
     return articles
 
 
 def safe_slug(value: str) -> str:
-    value = value.lower().strip()
-    value = re.sub(r"[^a-z0-9]+", "-", value)
+    value = re.sub(r"[^a-z0-9]+", "-", value.lower().strip())
     return value.strip("-") or "untitled-article"
 
 
@@ -94,39 +139,70 @@ def render_markdown(article: dict, detail: dict) -> str:
     return "\n".join(lines)
 
 
+def load_state():
+    if not STATE_FILE.exists():
+        return {}
+    try:
+        return json.loads(STATE_FILE.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        print("Warning: sync state file is unreadable; rebuilding article state.")
+        return {}
+
+
+def save_state(state: dict):
+    temporary = STATE_FILE.with_suffix(".tmp")
+    temporary.write_text(
+        json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    temporary.replace(STATE_FILE)
+
+
 def main():
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    state = load_state()
     articles = fetch_articles()
     written = 0
-    skipped = 0
+    unchanged = 0
+    unpublished = 0
 
     for article in articles:
         if not article.get("published", True):
-            skipped += 1
+            unpublished += 1
             continue
 
         article_id = article.get("id")
         if not article_id:
             continue
 
+        article_key = str(article_id)
+        source_updated = article.get("updated_at") or article.get("published_at") or ""
+        previous = state.get(article_key, {})
+        if previous.get("updated_at") == source_updated and previous.get("path"):
+            existing_path = Path(previous["path"])
+            if existing_path.exists():
+                unchanged += 1
+                continue
+
         detail = api_get(f"{API_ROOT}/articles/{article_id}")
-        slug = safe_slug(article.get("slug") or article.get("title") or str(article_id))
+        slug = safe_slug(article.get("slug") or article.get("title") or article_key)
         year = published_year(article)
         destination = OUTPUT_DIR / year / f"{slug}.md"
         destination.parent.mkdir(parents=True, exist_ok=True)
 
         content = render_markdown(article, detail)
-        if destination.exists() and destination.read_text(encoding="utf-8") == content:
-            skipped += 1
-        else:
-            destination.write_text(content, encoding="utf-8")
-            written += 1
-        time.sleep(0.2)
+        destination.write_text(content, encoding="utf-8")
+        state[article_key] = {
+            "updated_at": source_updated,
+            "path": destination.as_posix(),
+        }
+        save_state(state)
+        written += 1
+        print(f"Saved: {destination}", flush=True)
 
     print(
-        f"DEV.to sync complete for @{USERNAME}: "
-        f"{len(articles)} article(s) checked, {written} file(s) written, "
-        f"{skipped} unchanged/unpublished."
+        f"DEV.to sync complete for @{USERNAME}: {len(articles)} article(s) checked, "
+        f"{written} file(s) written/updated, {unchanged} unchanged, "
+        f"{unpublished} unpublished skipped."
     )
 
 
