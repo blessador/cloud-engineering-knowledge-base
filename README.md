@@ -12,6 +12,7 @@ Published articles from **@blessador** are automatically retrieved through the p
 - **Schedule:** Every 30 minutes, plus manual runs
 - **Format:** Markdown with title, description, tags, publication date, cover image URL, and canonical DEV.to link
 - **Authentication:** No DEV.to token is required for public articles. GitHub Actions uses the repository's built-in token with contents write permission.
+- **Rate-limit handling:** Requests are spaced, HTTP 429 responses are retried, and article details are fetched only for new or updated articles.
 
 ### Run the sync manually
 
@@ -19,7 +20,7 @@ Published articles from **@blessador** are automatically retrieved through the p
 2. Select **Sync DEV.to articles**.
 3. Select **Run workflow** and confirm.
 
-The first run imports the currently published articles. Later runs add new articles and update files when the source content changes. Existing files are not deleted if an article is removed or unpublished on DEV.to.
+The first run imports currently published articles and may take several minutes because the public API is rate-limited. Later runs check for new or updated articles and avoid re-fetching unchanged article bodies. The workflow does not delete archived files if an article is removed or unpublished on DEV.to.
 
 ## Repository structure
 
@@ -33,6 +34,7 @@ The first run imports the currently published articles. Later runs add new artic
 │       └── sync-devto.yml
 ├── scripts/
 │   └── sync_devto.py
+├── .devto-sync-state.json
 └── README.md
 ```
 
