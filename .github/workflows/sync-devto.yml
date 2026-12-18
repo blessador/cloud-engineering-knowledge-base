@@ -1,0 +1,47 @@
+name: Sync DEV.to articles
+
+on:
+  # Check for new published articles every 30 minutes.
+  schedule:
+    - cron: "*/30 * * * *"
+  # Allow a manual first run and on-demand synchronization.
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: devto-article-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Import published DEV.to articles
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Sync articles from DEV.to
+        run: python scripts/sync_devto.py
+        env:
+          DEVTO_USERNAME: blessador
+
+      - name: Commit and push changes
+        run: |
+          if [[ -n "$(git status --porcelain)" ]]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add articles/
+            git commit -m "chore: sync published DEV.to articles"
+            git push
+          else
+            echo "No new or updated DEV.to articles to commit."
+          fi
