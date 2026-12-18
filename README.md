@@ -4,6 +4,12 @@ A curated archive of technical articles, notes, and practical knowledge covering
 
 This repository also keeps a Markdown backup of my published [DEV.to articles](https://dev.to/blessador).
 
+## Browse articles
+
+**[Explore the 2026 Articles →](https://github.com/blessador/cloud-engineering-knowledge-base/tree/main/articles/2026)**
+
+Browse the published technical articles archived for 2026, including cloud engineering, infrastructure as code, security, and DevOps.
+
 ## DEV.to article synchronization
 
 Published articles from **@blessador** are automatically retrieved through the public DEV.to API and stored as Markdown files under `articles/<year>/`.
